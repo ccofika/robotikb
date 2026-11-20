@@ -1448,8 +1448,8 @@ router.post('/upload', auth, isAdmin, logActivity('workorders', 'workorder_bulk_
       return res.status(400).json({ error: 'Excel fajl ne sadrži podatke ni u jednom sheet-u' });
     }
 
-    // Dohvatanje svih tehničara iz baze (bez obrisanih)
-    const technicians = await Technician.find({ deletedAt: null }).lean();
+    // Dohvatanje tehničara iz baze (bez obrisanih i neaktivnih: nalog za njih ostaje nedodeljen)
+    const technicians = await Technician.find({ deletedAt: null, isActive: { $ne: false } }).lean();
     
     // Mapiranje tehničara po imenu
     const technicianByName = {};
@@ -1809,16 +1809,16 @@ router.post('/', auth, isAdmin, logActivity('workorders', 'workorder_add', {
     // Provera da li tehničar postoji
     if (technicianId && mongoose.Types.ObjectId.isValid(technicianId)) {
       const technician = await Technician.findById(technicianId);
-      if (!technician || technician.deletedAt) {
-        return res.status(400).json({ error: 'Tehničar nije pronađen' });
+      if (!technician || technician.deletedAt || technician.isActive === false) {
+        return res.status(400).json({ error: 'Tehničar nije pronađen ili je neaktivan' });
       }
     }
     
     // Provera da li drugi tehničar postoji
     if (technician2Id && mongoose.Types.ObjectId.isValid(technician2Id)) {
       const technician2 = await Technician.findById(technician2Id);
-      if (!technician2 || technician2.deletedAt) {
-        return res.status(400).json({ error: 'Drugi tehničar nije pronađen' });
+      if (!technician2 || technician2.deletedAt || technician2.isActive === false) {
+        return res.status(400).json({ error: 'Drugi tehničar nije pronađen ili je neaktivan' });
       }
       
       // Provera da nisu isti tehničari
@@ -2200,6 +2200,17 @@ router.put('/:id', auth, isAdmin, logActivity('workorders', 'workorder_edit', {
       updateData.technician2Id = null;
     } else if (updateData.technician2Id && !mongoose.Types.ObjectId.isValid(updateData.technician2Id)) {
       return res.status(400).json({ error: 'Neispravan format ID-a drugog tehničara' });
+    }
+
+    // Novi tehničar na nalogu mora biti aktivan; onaj koji je već na nalogu ostaje i kad je neaktivan
+    for (const [field, label] of [['technicianId', 'Tehničar'], ['technician2Id', 'Drugi tehničar']]) {
+      const next = updateData[field];
+      if (next && String(next) !== String(workOrder[field]?._id || workOrder[field] || '')) {
+        const tech = await Technician.findById(next).select('isActive deletedAt').lean();
+        if (!tech || tech.deletedAt || tech.isActive === false) {
+          return res.status(400).json({ error: `${label} nije pronađen ili je neaktivan` });
+        }
+      }
     }
 
     // Konvertuj datum u pravilni Date objekat ako je string
@@ -3355,9 +3366,9 @@ router.post('/:id/complaint', auth, isAdmin, logActivity('workorders', 'workorde
       return res.status(400).json({ error: 'Izaberite tehničara kog sklanjate sa naloga' });
     }
 
-    const newTechnician = await Technician.findById(newTechnicianId).select('name role deletedAt').lean();
-    if (!newTechnician || newTechnician.deletedAt) {
-      return res.status(400).json({ error: 'Izabrani tehničar ne postoji' });
+    const newTechnician = await Technician.findById(newTechnicianId).select('name role deletedAt isActive').lean();
+    if (!newTechnician || newTechnician.deletedAt || newTechnician.isActive === false) {
+      return res.status(400).json({ error: 'Izabrani tehničar ne postoji ili je neaktivan' });
     }
     if (ADMIN_ROLES.includes(newTechnician.role)) {
       return res.status(400).json({ error: 'Izabrani korisnik nije tehničar' });

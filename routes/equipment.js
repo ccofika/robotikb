@@ -892,7 +892,11 @@ router.put('/:id', auth, isAdmin, logActivity('equipment', 'equipment_edit', {
         equipment.assignedBy = null;
         equipment.assignedByName = '';
       } else if (newAssignedTo !== oldAssignedTo) {
-        // Zaduženo drugom tehničaru kroz edit stranicu
+        // Zaduženo drugom tehničaru kroz edit stranicu (obrisani i neaktivni se ne zadužuju)
+        const tech = await Technician.findById(newAssignedTo).select('isActive deletedAt').lean();
+        if (!tech || tech.deletedAt || tech.isActive === false) {
+          return res.status(400).json({ error: 'Tehničar nije pronađen ili je neaktivan' });
+        }
         equipment.assignedAt = new Date();
         equipment.assignedBy = req.user?._id || null;
         equipment.assignedByName = req.user?.name || '';

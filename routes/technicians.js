@@ -447,6 +447,9 @@ router.post('/:id/materials', auth, isAdmin, logActivity('technicians', 'materia
     if (!technician || technician.deletedAt) {
       return res.status(404).json({ error: 'Tehničar nije pronađen' });
     }
+    if (technician.isActive === false) {
+      return res.status(400).json({ error: 'Tehničar je neaktivan i ne može da se zaduži' });
+    }
 
     const material = await Material.findById(materialId);
     if (!material) {
@@ -696,6 +699,9 @@ router.post('/:id/equipment', auth, isAdmin, logActivity('technicians', 'equipme
     const technician = await Technician.findById(id);
     if (!technician || technician.deletedAt) {
       return res.status(404).json({ error: 'Technician not found' });
+    }
+    if (technician.isActive === false) {
+      return res.status(400).json({ error: 'Tehničar je neaktivan i ne može da se zaduži' });
     }
 
     // Update all equipment items - nova logika za potvrđivanje
@@ -1216,6 +1222,9 @@ router.post('/:id/basic-equipment', auth, isAdmin, logActivity('technicians', 'b
     const technician = await Technician.findById(id);
     if (!technician || technician.deletedAt) {
       return res.status(404).json({ error: 'Tehničar nije pronađen' });
+    }
+    if (technician.isActive === false) {
+      return res.status(400).json({ error: 'Tehničar je neaktivan i ne može da se zaduži' });
     }
 
     const basicEquipment = await BasicEquipment.findById(basicEquipmentId);
