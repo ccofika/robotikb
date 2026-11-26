@@ -88,7 +88,8 @@ TechnicianLocationSchema.statics.getLatestLocationsForAll = async function() {
       $unwind: '$technician'
     },
     {
-      $match: { 'technician.deletedAt': null }
+      // bez obrisanih i neaktivnih: njihova poslednja lokacija ne stoji na mapi
+      $match: { 'technician.deletedAt': null, 'technician.isActive': { $ne: false } }
     },
     {
       $project: {

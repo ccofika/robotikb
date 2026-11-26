@@ -437,19 +437,26 @@ router.get('/categories', auth, isAdmin, async (req, res) => {
 // GET - Dohvati sve moguće lokacije (magacin + svi tehničari)
 router.get('/locations', auth, isAdmin, async (req, res) => {
   try {
-    // Dobij sve tehničare
-    const technicians = await require('../models').Technician.find().select('_id name deletedAt').lean();
+    // Dobij sve tehničare i lokacije na kojima zaista ima opreme
+    const [technicians, usedLocations] = await Promise.all([
+      require('../models').Technician.find().select('_id name deletedAt isActive').lean(),
+      Equipment.distinct('location', { location: { $regex: '^tehnicar-' } })
+    ]);
+    const hasEquipment = new Set(usedLocations);
 
     // Kreiraj lokacije array sa magacinom i svim tehničarima
     const locations = [
       { value: 'magacin', label: 'Magacin' }
     ];
 
-    // Dodaj sve tehničare
+    // Dodaj tehničare. Neaktivan (ne radi više) je u spisku samo dok još drži opremu, uz oznaku.
     technicians.forEach(tech => {
+      const value = `tehnicar-${tech._id}`;
+      const inactive = !tech.deletedAt && tech.isActive === false;
+      if (inactive && !hasEquipment.has(value)) return;
       locations.push({
-        value: `tehnicar-${tech._id}`,
-        label: `Tehničar: ${tech.name}${tech.deletedAt ? ' (obrisan)' : ''}`
+        value,
+        label: `Tehničar: ${tech.name}${tech.deletedAt ? ' (obrisan)' : inactive ? ' (neaktivan)' : ''}`
       });
     });
 

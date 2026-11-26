@@ -31,8 +31,8 @@ router.post('/request-locations', auth, async (req, res) => {
     // Generisanje jedinstvenog ID-a za ovaj zahtev
     const requestId = uuidv4();
 
-    // Dohvati sve tehničare sa validnim push tokenom
-    const allTechnicians = await Technician.find({ deletedAt: null })
+    // Dohvati sve tehničare sa validnim push tokenom (bez obrisanih i neaktivnih: oni se ne prate)
+    const allTechnicians = await Technician.find({ deletedAt: null, isActive: { $ne: false } })
       .select('name pushNotificationToken pushNotificationsEnabled phoneNumber');
 
     console.log(`DEBUG: Ukupno tehničara u bazi: ${allTechnicians.length}`);
@@ -408,7 +408,7 @@ router.get('/stale-trackers', auth, async (req, res) => {
         as: 'technician'
       }},
       { $unwind: '$technician' },
-      { $match: { 'technician.deletedAt': null } },
+      { $match: { 'technician.deletedAt': null, 'technician.isActive': { $ne: false } } },
       { $project: {
         technicianId: '$_id',
         'technician.name': 1,
@@ -466,7 +466,7 @@ router.post('/nudge-stale', auth, async (req, res) => {
         as: 'technician'
       }},
       { $unwind: '$technician' },
-      { $match: { 'technician.deletedAt': null } }
+      { $match: { 'technician.deletedAt': null, 'technician.isActive': { $ne: false } } }
     ]);
 
     let nudged = 0;
