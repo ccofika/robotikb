@@ -6,6 +6,8 @@
  *
  * Pregled:  node scripts/normalizeSerialNumbers.js           (samo čita, ništa ne upisuje)
  * Primena:  node scripts/normalizeSerialNumbers.js --apply   (prvo pravi backup, pa upisuje)
+ * Izuzeci:  --skip=vrednost1,vrednost2   vrednosti koje se ne diraju ni u opremi ni u evidenciji
+ *           (npr. beleška ili prefiks umesto čistog serijskog broja, o čemu odlučuje čovek)
  *
  * Šta radi:
  *   1. Oprema: zapis čiji serijski broj nije u kanonskom obliku se ispravlja, ali samo ako ne
@@ -25,6 +27,8 @@ const { normalizeSerial } = require('../utils/serialNumber');
 
 const APPLY = process.argv.includes('--apply');
 const BATCH = 500;
+const skipArg = process.argv.find(arg => arg.startsWith('--skip='));
+const SKIP = new Set((skipArg ? skipArg.slice('--skip='.length).split(',') : []).map(normalizeSerial).filter(Boolean));
 
 const describeTarget = (uri) => {
   try {
@@ -63,9 +67,12 @@ async function run() {
 
   const toFix = [];
   const duplicates = [];
+  const skippedOnRequest = [];
   for (const [canonical, docs] of groups) {
     if (docs.length > 1) { duplicates.push({ canonical, docs }); continue; }
-    if (docs[0].serialNumber !== canonical) toFix.push({ _id: docs[0]._id, from: docs[0].serialNumber, to: canonical });
+    if (docs[0].serialNumber === canonical) continue;
+    if (SKIP.has(canonical)) { skippedOnRequest.push(docs[0]); continue; }
+    toFix.push({ _id: docs[0]._id, from: docs[0].serialNumber, to: canonical });
   }
 
   const onlyCase = toFix.filter(item => item.from.trim() === item.from && !/\s/.test(item.from)).length;
@@ -75,6 +82,11 @@ async function run() {
   console.log(`  za ispravku: ${toFix.length} (samo velika slova: ${onlyCase}, sa razmakom: ${toFix.length - onlyCase})`);
   toFix.slice(0, 15).forEach(item => console.log(`    ${JSON.stringify(item.from)} -> ${JSON.stringify(item.to)}`));
   if (toFix.length > 15) console.log(`    ... i još ${toFix.length - 15}`);
+
+  if (SKIP.size) {
+    console.log(`\n  PRESKOČENO PO ZAHTEVU (--skip, ne dira se): ${skippedOnRequest.length}`);
+    skippedOnRequest.forEach(doc => console.log(`    _id ${doc._id} ${JSON.stringify(doc.serialNumber)} | ${doc.category} | ${doc.location}`));
+  }
 
   if (unusable.length) {
     console.log(`\n  BEZ UPOTREBLJIVOG SERIJSKOG BROJA (ne dira se): ${unusable.length}`);
@@ -111,6 +123,7 @@ async function run() {
   const evidenceFixes = []; // { _id, filter, set, changes }
   let evidenceSerialCount = 0;
   let evidenceSkipped = 0;
+  let evidenceSkippedOnRequest = 0;
   for (const doc of evidenceDocs) {
     const filter = { _id: doc._id };
     const set = {};
@@ -121,6 +134,7 @@ async function run() {
         const canonical = normalizeSerial(item.serialNumber);
         if (canonical === item.serialNumber) return;
         if (!canonical) { evidenceSkipped++; return; } // samo razmaci: ne praviti prazan obavezan podatak
+        if (SKIP.has(canonical)) { evidenceSkippedOnRequest++; return; }
         const fieldPath = `${field}.${index}.serialNumber`;
         filter[fieldPath] = item.serialNumber; // menjaj samo ako je vrednost i dalje ista
         set[fieldPath] = canonical;
@@ -132,6 +146,7 @@ async function run() {
 
   console.log(`\nEVIDENCIJA NALOGA: ${evidenceFixes.length} evidencija, ${evidenceSerialCount} serijskih brojeva za ispravku`);
   if (evidenceSkipped) console.log(`  preskočeno (serijski je samo razmak): ${evidenceSkipped}`);
+  if (evidenceSkippedOnRequest) console.log(`  preskočeno po zahtevu (--skip): ${evidenceSkippedOnRequest}`);
 
   // ---------- 3. Primena ----------
   if (!APPLY) {
