@@ -704,10 +704,15 @@ router.post('/:id/equipment', auth, isAdmin, logActivity('technicians', 'equipme
       return res.status(400).json({ error: 'Tehničar je neaktivan i ne može da se zaduži' });
     }
 
+    // Oprema se traži po serijskom broju bez obzira na velika/mala slova i razmake,
+    // a dalje se radi po _id da se ne bi zavisilo od toga kako je broj zapisan
+    const availableEquipment = await Equipment.findManyBySerials(serialNumbers, { location: 'magacin' });
+    const equipmentIds = availableEquipment.map(eq => eq._id);
+
     // Update all equipment items - nova logika za potvrđivanje
     const updateResults = await Equipment.updateMany(
       {
-        serialNumber: { $in: serialNumbers },
+        _id: { $in: equipmentIds },
         location: 'magacin'  // Only allow assigning from warehouse
       },
       {
@@ -730,7 +735,7 @@ router.post('/:id/equipment', auth, isAdmin, logActivity('technicians', 'equipme
 
     // Get the assigned equipment details for logging and email
     const assignedEquipment = await Equipment.find({
-      serialNumber: { $in: serialNumbers },
+      _id: { $in: equipmentIds },
       assignedTo: id
     });
     
@@ -821,10 +826,8 @@ router.post('/:id/equipment/return', auth, isAdmin, logActivity('technicians', '
     }
 
     // Get equipment details before updating for email and logging
-    const equipmentToReturn = await Equipment.find({
-      serialNumber: { $in: serialNumbers },
-      assignedTo: id
-    });
+    // (traži se bez obzira na velika/mala slova i razmake u serijskom broju)
+    const equipmentToReturn = await Equipment.findManyBySerials(serialNumbers, { assignedTo: id });
 
     if (equipmentToReturn.length === 0) {
       return res.status(400).json({ error: 'No equipment was available for return' });
@@ -833,7 +836,7 @@ router.post('/:id/equipment/return', auth, isAdmin, logActivity('technicians', '
     // Update all equipment items
     const updateResults = await Equipment.updateMany(
       {
-        serialNumber: { $in: serialNumbers },
+        _id: { $in: equipmentToReturn.map(eq => eq._id) },
         assignedTo: id  // Only allow returning equipment assigned to this technician
       },
       {

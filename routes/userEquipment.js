@@ -9,15 +9,7 @@ const Technician = require('../models/Technician');
 const AdminActivityLog = require('../models/AdminActivityLog');
 const { auth, isAdmin } = require('../middleware/auth');
 const { logEquipmentAdded, logEquipmentRemoved } = require('../utils/logger');
-
-// Helper funkcija za case-insensitive pretragu serijskog broja
-const findEquipmentBySerialNumber = (serialNumber) => {
-  // Escape special regex characters
-  const escapedSerial = serialNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return Equipment.findOne({
-    serialNumber: { $regex: new RegExp(`^${escapedSerial}$`, 'i') }
-  });
-};
+const { normalizeSerial, sameSerial } = require('../utils/serialNumber');
 
 // Mapiranje kategorija opreme na validne enum vrednosti
 function mapEquipmentTypeToEnum(category) {
@@ -395,10 +387,9 @@ router.post('/', auth, async (req, res) => {
     // Record to adminEditLog if admin action
     if (req.user && (req.user.role === 'admin' || req.user.role === 'superadmin' || req.user.role === 'supervisor')) {
       if (!workOrder.adminEditLog) workOrder.adminEditLog = [];
-      const serialNum = (equipment.serialNumber || '').toLowerCase();
       // If there's a previous 'removed' entry for this equipment, just remove it (undo the remove)
       const removedIdx = workOrder.adminEditLog.findIndex(
-        log => log.action === 'removed' && (log.equipmentSerialNumber || '').toLowerCase() === serialNum
+        log => log.action === 'removed' && sameSerial(log.equipmentSerialNumber, equipment.serialNumber)
       );
       if (removedIdx !== -1) {
         workOrder.adminEditLog.splice(removedIdx, 1);
@@ -438,16 +429,16 @@ router.post('/', auth, async (req, res) => {
         console.log('Equipment data to be added:', equipmentData);
         
         // Logika za uklanjanje duplikata i premestanje između array-eva
-        const serialNumber = equipmentData.serialNumber.toLowerCase();
+        const serialNumber = equipmentData.serialNumber;
 
-        // 1. Ukloni iz removedEquipment ako postoji (vraćamo uređaj u upotrebu) - case-insensitive
+        // 1. Ukloni iz removedEquipment ako postoji (vraćamo uređaj u upotrebu) - isti uređaj bez obzira na slova/razmake
         evidence.removedEquipment = evidence.removedEquipment.filter(
-          removedEq => removedEq.serialNumber.toLowerCase() !== serialNumber
+          removedEq => !sameSerial(removedEq.serialNumber, serialNumber)
         );
 
-        // 2. Proveri da li već postoji u installedEquipment i ukloni postojeći - case-insensitive
+        // 2. Proveri da li već postoji u installedEquipment i ukloni postojeći
         evidence.installedEquipment = evidence.installedEquipment.filter(
-          installedEq => installedEq.serialNumber.toLowerCase() !== serialNumber
+          installedEq => !sameSerial(installedEq.serialNumber, serialNumber)
         );
         
         // 3. Dodaj novi zapis u installedEquipment
@@ -579,10 +570,9 @@ router.put('/:id/remove', auth, async (req, res) => {
     // Record to adminEditLog if admin action
     if (req.user && (req.user.role === 'admin' || req.user.role === 'superadmin' || req.user.role === 'supervisor')) {
       if (!workOrder.adminEditLog) workOrder.adminEditLog = [];
-      const serialNum = (equipment.serialNumber || '').toLowerCase();
       // If there's a previous 'added' entry for this equipment, just remove it (undo the add)
       const addedIdx = workOrder.adminEditLog.findIndex(
-        log => log.action === 'added' && (log.equipmentSerialNumber || '').toLowerCase() === serialNum
+        log => log.action === 'added' && sameSerial(log.equipmentSerialNumber, equipment.serialNumber)
       );
       if (addedIdx !== -1) {
         workOrder.adminEditLog.splice(addedIdx, 1);
@@ -607,11 +597,9 @@ router.put('/:id/remove', auth, async (req, res) => {
     try {
       const evidence = await WorkOrderEvidence.findOne({ workOrderId });
       if (evidence) {
-        const serialNumber = equipment.serialNumber.toLowerCase();
-
-        // Ukloni opremu iz installedEquipment array-a (case-insensitive)
+        // Ukloni opremu iz installedEquipment array-a (isti uređaj bez obzira na slova/razmake)
         evidence.installedEquipment = evidence.installedEquipment.filter(
-          installedEq => installedEq.serialNumber.toLowerCase() !== serialNumber
+          installedEq => !sameSerial(installedEq.serialNumber, equipment.serialNumber)
         );
         
         await evidence.save();
@@ -667,12 +655,12 @@ router.put('/:id/remove', auth, async (req, res) => {
 router.post('/remove-by-serial', auth, async (req, res) => {
   let { workOrderId, technicianId, equipmentName, equipmentDescription, serialNumber } = req.body;
 
+  // Kanonski oblik serijskog broja: bez razmaka, mala slova
+  serialNumber = normalizeSerial(serialNumber);
+
   if (!workOrderId || !technicianId || !equipmentName || !equipmentDescription || !serialNumber) {
     return res.status(400).json({ error: 'Nedostaju obavezni podaci (naziv, opis, serijski broj)' });
   }
-
-  // Normalizuj serijski broj u lowercase za konzistentnost
-  serialNumber = serialNumber.toLowerCase();
 
   try {
     // Pronađi radni nalog
@@ -681,8 +669,8 @@ router.post('/remove-by-serial', auth, async (req, res) => {
       return res.status(404).json({ error: 'Radni nalog nije pronađen' });
     }
 
-    // Pronađi opremu po serijskom broju (case-insensitive)
-    const equipment = await findEquipmentBySerialNumber(serialNumber);
+    // Pronađi opremu po serijskom broju (velika/mala slova i razmaci ne prave razliku)
+    const equipment = await Equipment.findBySerial(serialNumber);
 
     let equipmentRemoved = false;
     let equipmentDetails = null;
@@ -731,7 +719,7 @@ router.post('/remove-by-serial', auth, async (req, res) => {
       const newEquipment = new Equipment({
         category: equipmentName,
         description: equipmentDescription,
-        serialNumber: serialNumber.toLowerCase(),
+        serialNumber,
         location: `tehnicar-${technicianId}`,
         status: 'assigned',
         assignedTo: technicianId,
@@ -753,9 +741,9 @@ router.post('/remove-by-serial', auth, async (req, res) => {
     try {
       const evidence = await WorkOrderEvidence.findOne({ workOrderId });
       if (evidence) {
-        // Proveri da li oprema već postoji u removedEquipment (case-insensitive)
+        // Proveri da li oprema već postoji u removedEquipment (isti uređaj bez obzira na slova/razmake)
         const alreadyRemoved = evidence.removedEquipment.some(
-          removedEq => removedEq.serialNumber.toLowerCase() === serialNumber
+          removedEq => sameSerial(removedEq.serialNumber, serialNumber)
         );
 
         if (alreadyRemoved) {
@@ -764,9 +752,9 @@ router.post('/remove-by-serial', auth, async (req, res) => {
 
         const mappedEquipmentType = mapEquipmentTypeToEnum(equipmentName);
 
-        // Ukloni iz installedEquipment ako postoji (case-insensitive)
+        // Ukloni iz installedEquipment ako postoji (isti uređaj bez obzira na slova/razmake)
         evidence.installedEquipment = evidence.installedEquipment.filter(
-          installedEq => installedEq.serialNumber.toLowerCase() !== serialNumber
+          installedEq => !sameSerial(installedEq.serialNumber, serialNumber)
         );
 
         // Dodaj u removedEquipment
@@ -862,10 +850,9 @@ router.post('/workorder/:workOrderId/undo-removal', auth, async (req, res) => {
       return res.status(404).json({ error: 'Evidencija radnog naloga nije pronađena' });
     }
 
-    // Pronađi demontiranu opremu u evidenciji (case-insensitive)
-    const normalizedSerial = serialNumber.toLowerCase();
+    // Pronađi demontiranu opremu u evidenciji (isti uređaj bez obzira na slova/razmake)
     const removedIndex = evidence.removedEquipment.findIndex(
-      eq => eq.serialNumber.toLowerCase() === normalizedSerial
+      eq => sameSerial(eq.serialNumber, serialNumber)
     );
 
     if (removedIndex === -1) {
@@ -874,8 +861,8 @@ router.post('/workorder/:workOrderId/undo-removal', auth, async (req, res) => {
 
     const removedEquipmentData = evidence.removedEquipment[removedIndex];
 
-    // Pronađi opremu u Equipment kolekciji (case-insensitive)
-    const equipment = await findEquipmentBySerialNumber(serialNumber);
+    // Pronađi opremu u Equipment kolekciji (velika/mala slova i razmaci ne prave razliku)
+    const equipment = await Equipment.findBySerial(serialNumber);
 
     let action = '';
     let equipmentDetails = null;

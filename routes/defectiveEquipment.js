@@ -2,6 +2,7 @@ const express = require('express');
      const router = express.Router();
      const { Equipment, Log, WorkOrder, Technician } = require('../models');
      const { auth, isAdmin } = require('../middleware/auth');
+     const { normalizeSerial } = require('../utils/serialNumber');
 
      // Neispravna oprema - samo admin/supervisor/superadmin
      router.use(auth, isAdmin);
@@ -61,11 +62,15 @@ const express = require('express');
          const filter = { ...DEFECTIVE_FILTER };
          const conditions = [DEFECTIVE_FILTER];
 
-         if (search) {
-           const searchRegex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+         const searchTerm = String(search || '').trim();
+         if (searchTerm) {
+           const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+           const searchRegex = new RegExp(escapeRegex(searchTerm), 'i');
+           // Serijski broj se traži bez razmaka, jer se tako i čuva
+           const serialRegex = new RegExp(escapeRegex(normalizeSerial(searchTerm)), 'i');
            conditions.push({
              $or: [
-               { serialNumber: searchRegex },
+               { serialNumber: serialRegex },
                { description: searchRegex },
                { category: searchRegex }
              ]
@@ -295,8 +300,8 @@ const express = require('express');
 
          // Proveri da li već postoji ispravna oprema sa istim serijskim brojem
          // (za slučaj da je serijski broj promenjen ili dupliciran)
-         const existingEquipment = await Equipment.findOne({
-           serialNumber: equipment.serialNumber,
+         // Isti uređaj bez obzira na velika/mala slova i razmake u serijskom broju
+         const existingEquipment = await Equipment.findBySerial(equipment.serialNumber, {
            _id: { $ne: equipment._id },
            status: { $ne: 'defective' },
            location: { $ne: 'defective' }

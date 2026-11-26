@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Schema = mongoose.Schema;
+const { serialSetter } = require('../utils/serialNumber');
 
 const WorkOrderEvidenceSchema = new Schema({
   // Referenca na originalni radni nalog
@@ -122,7 +123,8 @@ const WorkOrderEvidenceSchema = new Schema({
     },
     serialNumber: {
       type: String,
-      required: true
+      required: true,
+      set: serialSetter // isti kanonski oblik kao Equipment.serialNumber
     },
     condition: {
       type: String,
@@ -147,7 +149,8 @@ const WorkOrderEvidenceSchema = new Schema({
     },
     serialNumber: {
       type: String,
-      required: true
+      required: true,
+      set: serialSetter // isti kanonski oblik kao Equipment.serialNumber
     },
     condition: {
       type: String,

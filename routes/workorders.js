@@ -60,14 +60,7 @@ const normalizeTim = (raw) => {
   return null;
 };
 
-// Helper funkcija za case-insensitive pretragu serijskog broja
-const findEquipmentBySerialNumber = (serialNumber) => {
-  // Escape special regex characters
-  const escapedSerial = serialNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return Equipment.findOne({
-    serialNumber: { $regex: new RegExp(`^${escapedSerial}$`, 'i') }
-  });
-};
+const { normalizeSerial, sameSerial } = require('../utils/serialNumber');
 const {
   logCommentAdded,
   logWorkOrderStatusChanged,
@@ -81,6 +74,7 @@ const {
   checkMaterialAnomaly
 } = require('../utils/logger');
 const { testScheduler, getAppointmentInstant } = require('../services/workOrderScheduler');
+const { parseInstallDateTime } = require('../utils/installDateTime');
 const notificationsRouter = require('./notifications');
 const createNotification = notificationsRouter.createNotification;
 
@@ -1401,6 +1395,8 @@ router.post('/upload', auth, isAdmin, logActivity('workorders', 'workorder_bulk_
     }
     
     const workbook = xlsx.readFile(req.file.path);
+    // Pravi Excel datumi su brojevi dana; retke radne sveske ih broje od 1904. umesto od 1900.
+    const date1904 = !!workbook.Workbook?.WBProps?.date1904;
 
     // Fix phantom range: some Excel files declare a sheet range covering the entire
     // worksheet (e.g. A1:XFC1048576) due to formatting applied to empty cells. Without
@@ -1470,7 +1466,6 @@ router.post('/upload', auth, isAdmin, logActivity('workorders', 'workorder_bulk_
         const technicianName1 = row["Tehnicar 1"] || '';
         const technicianName2 = row["Tehnicar 2"] || '';
         const area = row["Područje"] || '';
-        const installDateTime = row["Početak instalacije"] || '';
         const technologyRaw = (row["Tehnologija"] || '').toString().trim();
         const technologyAllowed = ['HFC', 'GPON', 'VDSL'];
         const technologyMatch = technologyAllowed.find(t => t.toLowerCase() === technologyRaw.toLowerCase());
@@ -1484,6 +1479,19 @@ router.post('/upload', auth, isAdmin, logActivity('workorders', 'workorder_bulk_
         const additionalJobs = row["Dodatni poslovi"] || '';
         const requestType = row["Tip zahteva"] || '';
         const rbZahteva = row["RB zahteva"] !== undefined ? row["RB zahteva"].toString() : '';
+
+        // Datum i vreme termina. Red čiji se termin ne može pročitati se NE uvozi: ranije je
+        // takav nalog tiho dobijao dan uvoza i 09:00, pa je stizao tehničaru za pogrešan dan.
+        const installRaw = row["Početak instalacije"];
+        const install = parseInstallDateTime(installRaw, { date1904 });
+        if (!install.ok) {
+          const where = `Sheet "${sheetName}", red ${excelRow} (${address || 'bez adrese'})`;
+          errors.push(install.reason === 'empty'
+            ? `${where}: kolona "Početak instalacije" je prazna. Upišite datum i vreme (dd/mm/yyyy hh:mm) i ponovo učitajte fajl. Nalog nije uvezen.`
+            : `${where}: ne mogu da pročitam "Početak instalacije" (upisano: "${String(installRaw).trim()}"). Očekivani oblik je dd/mm/yyyy hh:mm. Nalog nije uvezen.`);
+          continue;
+        }
+        const { date, time } = install;
 
         // NOVO PRAVILO: kolona "Tim" — svaki nalog se svrstava u Robotik ili mtel.
         // Nepoznata/prazna vrednost ne blokira import, ali se prijavljuje u izveštaju.
@@ -1506,38 +1514,6 @@ router.post('/upload', auth, isAdmin, logActivity('workorders', 'workorder_bulk_
           });
         }
 
-        // Parsiranje datuma i vremena
-        let date = new Date().toISOString().split('T')[0];
-        let time = '09:00';
-        if (installDateTime) {
-          try {
-            const parts = installDateTime.split(' ');
-            if (parts.length > 0) {
-              const dateParts = parts[0].split('/');
-              if (dateParts.length === 3) {
-                const parsedDate = new Date(
-                  parseInt(dateParts[2], 10),
-                  parseInt(dateParts[1], 10) - 1,
-                  parseInt(dateParts[0], 10)
-                );
-                if (!isNaN(parsedDate.getTime())) {
-                  date = parsedDate.toISOString().split('T')[0];
-                }
-              }
-            }
-            if (parts.length > 1 && parts[1].trim()) {
-              time = parts[1].trim();
-            }
-          } catch (error) {
-            console.error('Greška pri parsiranju datuma:', error);
-          }
-        }
-
-        // Validacija da time nije prazan
-        if (!time || time.trim() === '') {
-          time = '09:00';
-        }
-        
         // Pronalaženje tehničara po imenu
         let technicianId = null;
         let technician2Id = null;
@@ -4445,8 +4421,10 @@ router.get('/statistics/summary', auth, isAdmin, async (req, res) => {
 router.post('/:id/installed-equipment', auth, isAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { equipmentType, serialNumber, condition, notes } = req.body;
-    
+    const { equipmentType, condition, notes } = req.body;
+    // Kanonski oblik serijskog broja: bez razmaka, mala slova
+    const serialNumber = normalizeSerial(req.body.serialNumber);
+
     console.log('Received request for installed equipment:', { id, equipmentType, serialNumber, condition, notes });
     
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -4501,7 +4479,9 @@ router.post('/:id/installed-equipment', auth, isAdmin, async (req, res) => {
 router.post('/:id/removed-equipment', auth, isAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { equipmentType, serialNumber, condition, reason, notes } = req.body;
+    const { equipmentType, condition, reason, notes } = req.body;
+    // Kanonski oblik serijskog broja: bez razmaka, mala slova
+    const serialNumber = normalizeSerial(req.body.serialNumber);
 
     console.log('Received request for removed equipment:', { id, equipmentType, serialNumber, condition, reason, notes });
 
@@ -4521,8 +4501,8 @@ router.post('/:id/removed-equipment', auth, isAdmin, async (req, res) => {
       return res.status(404).json({ error: 'WorkOrderEvidence nije pronađen' });
     }
 
-    // Provera da li oprema postoji u Equipment bazi (case-insensitive)
-    const existingEquipment = await findEquipmentBySerialNumber(serialNumber);
+    // Provera da li oprema postoji u Equipment bazi (velika/mala slova i razmaci ne prave razliku)
+    const existingEquipment = await Equipment.findBySerial(serialNumber);
 
     if (existingEquipment) {
       console.log('Equipment found in database:', existingEquipment.serialNumber);
@@ -5002,12 +4982,12 @@ router.post('/:id/edit/add-equipment', auth, isAdmin, logActivity('edit', 'edit_
 
         // Remove from removedEquipment if exists
         evidence.removedEquipment = evidence.removedEquipment.filter(
-          removedEq => removedEq.serialNumber !== equipmentData.serialNumber
+          removedEq => !sameSerial(removedEq.serialNumber, equipmentData.serialNumber)
         );
 
         // Remove duplicates from installedEquipment
         evidence.installedEquipment = evidence.installedEquipment.filter(
-          installedEq => installedEq.serialNumber !== equipmentData.serialNumber
+          installedEq => !sameSerial(installedEq.serialNumber, equipmentData.serialNumber)
         );
 
         evidence.installedEquipment.push(equipmentData);

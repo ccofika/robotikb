@@ -10,15 +10,18 @@ const emailService = require('../services/emailService');
 const { createInventorySummary } = require('../utils/emailTemplates');
 const { logActivity } = require('../middleware/activityLogger');
 const { auth, isAdmin } = require('../middleware/auth');
+const { normalizeSerial } = require('../utils/serialNumber');
 
-// Helper funkcija za case-insensitive pretragu serijskog broja
-const findEquipmentBySerialNumber = (serialNumber) => {
-  // Escape special regex characters
-  const escapedSerial = serialNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return Equipment.findOne({
-    serialNumber: { $regex: new RegExp(`^${escapedSerial}$`, 'i') }
-  });
+// Excel ćelija sa serijskim brojem (kolona "SN" ili "Fabrički broj"), onako kako je otkucana
+const rawSerialFromRow = (item) => {
+  const value = [item.SN, item["Fabrički broj"]]
+    .find(cell => cell !== undefined && cell !== null && String(cell).trim() !== '');
+  return value === undefined ? '' : String(value);
 };
+
+const DUPLICATE_KEY = 11000;
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Konfiguracija za multer (upload fajlova)
 const storage = multer.diskStorage({
@@ -284,13 +287,18 @@ router.get('/display', auth, isAdmin, async (req, res) => {
     };
 
     // Add search filter
-    if (search) {
+    const searchTerm = String(search || '').trim();
+    if (searchTerm) {
+      // Unos se traži kao običan tekst (zagrada ili tačka u pretrazi ne sme da obori upit).
+      // Serijski broj se traži bez razmaka, jer se tako i čuva ("abc123 " nalazi "abc123").
+      const textRegex = escapeRegex(searchTerm);
+      const serialRegex = escapeRegex(normalizeSerial(searchTerm));
       filterObj.$and = filterObj.$and || [];
       filterObj.$and.push({
         $or: [
-          { serialNumber: { $regex: search, $options: 'i' } },
-          { description: { $regex: search, $options: 'i' } },
-          { category: { $regex: search, $options: 'i' } }
+          { serialNumber: { $regex: serialRegex, $options: 'i' } },
+          { description: { $regex: textRegex, $options: 'i' } },
+          { category: { $regex: textRegex, $options: 'i' } }
         ]
       });
     }
@@ -508,9 +516,9 @@ router.get('/category/:category', auth, isAdmin, async (req, res) => {
 router.get('/serial/:serialNumber', auth, isAdmin, async (req, res) => {
   try {
     const { serialNumber } = req.params;
-    
-    // Traži po serijskom broju
-    const item = await Equipment.findOne({ serialNumber });
+
+    // Traži po serijskom broju (velika/mala slova i razmaci ne prave razliku)
+    const item = await Equipment.findBySerial(serialNumber);
     
     if (!item) {
       return res.status(404).json({ error: 'Oprema nije pronađena' });
@@ -632,7 +640,7 @@ router.post('/upload', auth, isAdmin, logActivity('equipment', 'equipment_bulk_a
         rowsWithInvalidCategories.push({
           row: index + 2, // Excel rows start from 1, plus header row
           category: rawCategory,
-          serialNumber: item.SN || item["Fabrički broj"] || 'N/A'
+          serialNumber: rawSerialFromRow(item).trim() || 'N/A'
         });
       }
     });
@@ -653,20 +661,29 @@ router.post('/upload', auth, isAdmin, logActivity('equipment', 'equipment_bulk_a
     const newEquipmentItems = data.map((item, index) => ({
       category: normalizeCategory(item.Kategorija || item.kategorija || ''),
       description: item.MODEL || item.Opis || '',
-      serialNumber: String(item.SN || item["Fabrički broj"] || '').toLowerCase(),
+      // Kanonski oblik: bez razmaka, mala slova ("ABC123 " i "abc123" su isti uređaj)
+      serialNumber: normalizeSerial(rawSerialFromRow(item)),
       location: 'magacin',
       status: 'available',
       _rowNumber: index + 2, // Excel red (1-based + header)
       _rawCategory: item.Kategorija || item.kategorija || '',
       _rawModel: item.MODEL || item.Opis || '',
-      _rawSN: item.SN || item["Fabrički broj"] || ''
+      _rawSN: rawSerialFromRow(item).trim()
     }));
 
     // Provera duplikata i kreiranje liste za dodavanje
     const filteredNewEquipment = [];
     const duplicates = [];
     const errors = [];
-    const seenSerialNumbers = new Set(); // Tracking internal duplicates (case-insensitive)
+    const seenSerialNumbers = new Set(); // Serijski brojevi već viđeni u ovom fajlu (kanonski oblik)
+
+    // Sva oprema iz baze koja se poklapa sa brojevima iz fajla, jednim upitom umesto po redu
+    const existingEquipment = await Equipment.findManyBySerials(
+      newEquipmentItems.map(item => item.serialNumber)
+    );
+    const existingBySerial = new Map(
+      existingEquipment.map(doc => [normalizeSerial(doc.serialNumber), doc])
+    );
 
     for (const newItem of newEquipmentItems) {
       try {
@@ -689,10 +706,10 @@ router.post('/upload', auth, isAdmin, logActivity('equipment', 'equipment_bulk_a
           continue;
         }
 
-        // Normalizuj serijski broj u lowercase za case-insensitive proveru
-        const normalizedSerial = newItem.serialNumber.toLowerCase();
+        // Serijski broj je već u kanonskom obliku (bez razmaka, mala slova)
+        const normalizedSerial = newItem.serialNumber;
 
-        // Provera internih duplikata unutar Excel fajla (case-insensitive)
+        // Provera internih duplikata unutar Excel fajla (velika/mala slova i razmaci ne prave razliku)
         if (seenSerialNumbers.has(normalizedSerial)) {
           duplicates.push({
             category: newItem.category,
@@ -707,8 +724,8 @@ router.post('/upload', auth, isAdmin, logActivity('equipment', 'equipment_bulk_a
           continue;
         }
 
-        // Provera postojećih duplikata u bazi (case-insensitive)
-        const existingItem = await findEquipmentBySerialNumber(newItem.serialNumber);
+        // Provera postojećih duplikata u bazi (velika/mala slova i razmaci ne prave razliku)
+        const existingItem = existingBySerial.get(normalizedSerial);
         if (existingItem) {
           duplicates.push({
             category: existingItem.category,
@@ -813,14 +830,16 @@ router.post('/', auth, isAdmin, logActivity('equipment', 'equipment_add', {
 }), async (req, res) => {
   try {
     const equipmentData = req.body;
+    // Kanonski oblik: bez razmaka, mala slova
+    const serialNumber = normalizeSerial(equipmentData.serialNumber);
 
     // Validacija podataka
-    if (!equipmentData.category || !equipmentData.description || !equipmentData.serialNumber) {
+    if (!equipmentData.category || !equipmentData.description || !serialNumber) {
       return res.status(400).json({ error: 'Nedostaju obavezni podaci' });
     }
 
-    // Provera da li već postoji oprema sa istim serijskim brojem (case-insensitive)
-    const existingEquipment = await findEquipmentBySerialNumber(equipmentData.serialNumber);
+    // Provera da li već postoji oprema sa istim serijskim brojem (velika/mala slova i razmaci ne prave razliku)
+    const existingEquipment = await Equipment.findBySerial(serialNumber);
     if (existingEquipment) {
       return res.status(400).json({ error: 'Oprema sa istim serijskim brojem već postoji' });
     }
@@ -828,7 +847,7 @@ router.post('/', auth, isAdmin, logActivity('equipment', 'equipment_add', {
     const newEquipment = new Equipment({
       category: equipmentData.category,
       description: equipmentData.description,
-      serialNumber: equipmentData.serialNumber.toLowerCase(),
+      serialNumber,
       location: equipmentData.location || 'magacin',
       status: equipmentData.status || 'available'
     });
@@ -836,6 +855,10 @@ router.post('/', auth, isAdmin, logActivity('equipment', 'equipment_add', {
     const savedEquipment = await newEquipment.save();
     res.status(201).json(savedEquipment);
   } catch (error) {
+    // Dva istovremena unosa istog broja: drugi zaustavlja unique indeks
+    if (error.code === DUPLICATE_KEY) {
+      return res.status(400).json({ error: 'Oprema sa istim serijskim brojem već postoji' });
+    }
     console.error('Greška pri dodavanju opreme:', error);
     res.status(500).json({ error: 'Greška pri dodavanju opreme' });
   }
@@ -863,23 +886,24 @@ router.put('/:id', auth, isAdmin, logActivity('equipment', 'equipment_edit', {
     // Sačuvaj stari status da možemo proveriti da li se menja
     const oldStatus = equipment.status;
     
-    // Provera da li drugi komad opreme već koristi ovaj serijski broj (case-insensitive)
-    if (updateData.serialNumber && updateData.serialNumber.toLowerCase() !== equipment.serialNumber.toLowerCase()) {
-      const escapedSerial = updateData.serialNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const duplicateSerial = await Equipment.findOne({
-        _id: { $ne: id },
-        serialNumber: { $regex: new RegExp(`^${escapedSerial}$`, 'i') }
-      });
+    // Serijski broj se menja samo ako je stvarno drugi uređaj: razlika u velikim/malim
+    // slovima ili razmaku nije promena, pa se u tom slučaju postojeći zapis ne dira.
+    const newSerial = normalizeSerial(updateData.serialNumber);
+    const serialChanged = newSerial !== '' && newSerial !== normalizeSerial(equipment.serialNumber);
+
+    // Provera da li drugi komad opreme već koristi ovaj serijski broj
+    if (serialChanged) {
+      const duplicateSerial = await Equipment.findBySerial(newSerial, { _id: { $ne: id } });
 
       if (duplicateSerial) {
         return res.status(400).json({ error: 'Oprema sa ovim serijskim brojem već postoji' });
       }
     }
-    
+
     // Ažuriranje polja
     if (updateData.category) equipment.category = updateData.category;
     if (updateData.description) equipment.description = updateData.description;
-    if (updateData.serialNumber) equipment.serialNumber = updateData.serialNumber.toLowerCase();
+    if (serialChanged) equipment.serialNumber = newSerial;
     if (updateData.location) equipment.location = updateData.location;
     if (updateData.status) equipment.status = updateData.status;
     if (updateData.assignedTo !== undefined) {
@@ -990,6 +1014,9 @@ router.put('/:id', auth, isAdmin, logActivity('equipment', 'equipment_edit', {
     
     res.json(updatedEquipment);
   } catch (error) {
+    if (error.code === DUPLICATE_KEY) {
+      return res.status(400).json({ error: 'Oprema sa ovim serijskim brojem već postoji' });
+    }
     console.error('❌ Greška pri ažuriranju opreme:', error);
     res.status(500).json({ error: 'Greška pri ažuriranju opreme' });
   }

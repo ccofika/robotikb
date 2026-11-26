@@ -15,6 +15,7 @@ const WorkOrderEvidence = require('../models/WorkOrderEvidence');
 const WorkOrder = require('../models/WorkOrder');
 const Equipment = require('../models/Equipment');
 const SupportCall = require('../models/SupportCall');
+const { normalizeSerial, sameSerial } = require('../utils/serialNumber');
 
 // Tim radnog naloga (WorkOrder.tim) - iste labele kao routes/workorders.js
 const TIM_LABELS = { robotik: 'Robotik', mtel: 'mtel' };
@@ -306,7 +307,7 @@ router.post('/specifikacija', (req, res) => {
         let stbSerial = '';
         
         wo.usedEquipment.forEach(serialNumber => {
-          const equip = equipment.find(e => e.serialNumber === serialNumber);
+          const equip = equipment.find(e => sameSerial(e.serialNumber, serialNumber));
           if (equip) {
             if (equip.category === 'modem') {
               ontSerial = serialNumber;
@@ -920,7 +921,7 @@ const getEquipmentCurrentStatus = (userEquipment, userId, serialNumber) => {
   
   // Pronalazimo sve zapise za ovaj uređaj kod korisnika
   const equipmentHistory = userEquipment
-    .filter(ue => ue.userId === userId && ue.serialNumber === serialNumber)
+    .filter(ue => ue.userId === userId && sameSerial(ue.serialNumber, serialNumber))
     .sort((a, b) => {
       // Za aktivne uređaje koristimo installedAt, za uklonjene removedAt
       const dateA = a.status === 'active' ? new Date(a.installedAt) : new Date(a.removedAt || 0);
@@ -1085,22 +1086,25 @@ router.post('/evidencija-new', async (req, res) => {
     }
 
     // Zaduženje opreme: batch lookup pečata (assignedAt/assignedByName) po serijskim brojevima
-    // instalirane opreme. Case-insensitive jer serijski brojevi u bazi nisu svi lowercase.
+    // instalirane opreme. Poredi se kanonski oblik (bez razmaka, mala slova), jer stariji
+    // zapisi u evidenciji i u opremi nisu svi tako upisani.
     const allInstalledSerials = new Set();
     evidenceRecords.forEach(ev => {
       (ev.installedEquipment || []).forEach(eq => {
-        if (eq.serialNumber) allInstalledSerials.add(eq.serialNumber.toLowerCase());
+        const serial = normalizeSerial(eq.serialNumber);
+        if (serial) allInstalledSerials.add(serial);
       });
     });
 
     const stampBySerial = {};
     if (allInstalledSerials.size > 0) {
-      const equipmentDocs = await Equipment.find({ serialNumber: { $in: [...allInstalledSerials] } })
-        .collation({ locale: 'en', strength: 2 })
-        .select('serialNumber assignedAt assignedByName')
-        .lean();
+      const equipmentDocs = await Equipment.findManyBySerials(
+        [...allInstalledSerials],
+        {},
+        { select: 'serialNumber assignedAt assignedByName', lean: true }
+      );
       equipmentDocs.forEach(doc => {
-        stampBySerial[doc.serialNumber.toLowerCase()] = {
+        stampBySerial[normalizeSerial(doc.serialNumber)] = {
           at: doc.assignedAt || null,
           by: doc.assignedByName || ''
         };
@@ -1291,7 +1295,7 @@ router.post('/evidencija-new', async (req, res) => {
       const stampParts = (evidence.installedEquipment || [])
         .filter(eq => eq.serialNumber)
         .map(eq => {
-          const stamp = stampBySerial[eq.serialNumber.toLowerCase()];
+          const stamp = stampBySerial[normalizeSerial(eq.serialNumber)];
           return {
             serial: eq.serialNumber,
             date: stamp && stamp.at ? formatAssignedAt(stamp.at) : '',
