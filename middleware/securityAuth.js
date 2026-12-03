@@ -1,6 +1,7 @@
 // Uloge u Security modulu:
 //  - admin / superadmin / supervisor (Technician kolekcija): vide i menjaju sve
-//  - coordinator (SecurityWorker): samo svoje objekte, pravi raspored i zadaje zadatke
+//  - coordinator (SecurityWorker): vidi svoje objekte, pravi raspored, zadaje zadatke i dodaje radnike (ne menja
+//    ih i ne isključuje); u aplikaciji na telefonu radi svoje smene kao radnik
 //  - guard (SecurityWorker): samo svoje smene, iz Android aplikacije
 const SecurityWorker = require('../models/SecurityWorker');
 
@@ -21,8 +22,10 @@ const isSecurityAdmin = (req, res, next) => {
   return deny(res, 'Ovo mogu samo administrator i superadmin.');
 };
 
+// Rute radnika u smeni (aplikacija): radnik obezbeđenja, i koordinator kad sam radi smenu.
+// Svaka od tih ruta radi samo nad smenama prijavljenog naloga.
 const isGuard = (req, res, next) => {
-  if (req.user && req.user.role === 'guard') return next();
+  if (req.user && (req.user.role === 'guard' || req.user.role === 'coordinator')) return next();
   return deny(res, 'Ovo je samo za radnike obezbeđenja.');
 };
 

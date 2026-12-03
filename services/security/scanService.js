@@ -2,9 +2,10 @@
 const SecurityScan = require('../../models/SecurityScan');
 const SecurityShift = require('../../models/SecurityShift');
 const SecurityFacility = require('../../models/SecurityFacility');
+const SecurityTask = require('../../models/SecurityTask');
 const NfcTag = require('../../models/NfcTag');
 const { getSettings, rulesFor } = require('./settings');
-const { buildRounds, roundIs } = require('./shiftService');
+const { buildRounds, roundIs, handoverBlocker, syncDocsTask } = require('./shiftService');
 const { addDossier, resolveAlarms, claimOnce, hm } = require('./events');
 const { adminRecipients, webNotify } = require('./notify');
 const { instantToLocal } = require('./time');
@@ -37,9 +38,14 @@ const RESULT_TEXT = {
   duplicate: 'Već očitano.'
 };
 
+// Aplikacija do 1.0.8 ne zna za ove rezultate, pa ih dobija kao "error" (crveni znak i poruka sa servera).
+// Od 1.0.9 aplikacija čita i polje code (tačan razlog) i prikazuje svoj naslov.
+const SHOWN_AS = { wait_handover: 'error', docs_missing: 'error' };
+
 function publicResult(scan, extra = {}) {
   return {
-    result: scan.result,
+    result: SHOWN_AS[scan.result] || scan.result,
+    code: scan.result,
     message: scan.message || RESULT_TEXT[scan.result] || '',
     lateMin: scan.lateMin || 0,
     at: scan.at,
@@ -166,12 +172,22 @@ async function processScan(worker, body = {}) {
   // ---------- RADNO MESTO: prijava / odjava ----------
   if (tag.category === 'workplace') {
     if (shift.status === 'planned') {
-      const lateMin = Math.max(0, Math.floor((eventAt - shift.plannedStart) / 60000));
-      const rounds = await buildRounds(shift, facility, s);
+      // Primopredaja: dok se kolega iz prethodne smene ne odjavi, nova smena ne počinje
+      const waitFor = await handoverBlocker(shift);
+      if (waitFor) {
+        // prvi pokušaj se pamti kao dolazak: kašnjenje i plaćeno vreme se posle računaju od njega
+        await SecurityShift.updateOne({ _id: shift._id, arrivedAt: null }, { $set: { arrivedAt: eventAt } });
+        const who = waitFor.workerId ? waitFor.workerId.name : 'Kolega iz prethodne smene';
+        return publicResult(await recordScan(base, { result: 'wait_handover', message: `${who} se još nije odjavio sa smene. Kad se odjavi, prisloni telefon ponovo. Tvoj dolazak je upisan u ${hm(shift.arrivedAt || eventAt)}.` }));
+      }
+      const inAt = shift.arrivedAt && shift.arrivedAt < eventAt ? shift.arrivedAt : eventAt;
+      const lateMin = Math.max(0, Math.floor((inAt - shift.plannedStart) / 60000));
+      // tačke kojima je rok (vreme + tolerancija) istekao pre prijave ne ulaze u smenu: alarm bi stigao istog minuta
+      const rounds = await buildRounds(shift, facility, s, new Date(eventAt.getTime() - rules.checkpointTolMin * 60000));
       // Uslov uključuje i radnika: smena koju je admin u istoj sekundi dao drugom (ili obrisao) ne prima ovu prijavu
       const upd = await SecurityShift.findOneAndUpdate(
         { _id: shift._id, status: 'planned', workerId: worker._id },
-        { $set: { status: 'active', lateMin, rounds, clockIn: { at: eventAt, receivedAt: now, deviceAt, tagId: tag._id, uid, geo, offline: !!body.offline, source } } },
+        { $set: { status: 'active', lateMin, rounds, clockIn: { at: inAt, receivedAt: now, deviceAt, tagId: tag._id, uid, geo, offline: !!body.offline, source } } },
         { new: true }
       );
       if (!upd) {
@@ -183,10 +199,11 @@ async function processScan(worker, body = {}) {
         if (cur.status === 'missed') return publicResult(await recordScan(base, { result: 'shift_done', message: 'Smena je u međuvremenu zatvorena kao propuštena. Javi koordinatoru.' }));
         return publicResult(await recordScan(base, { result: 'duplicate', message: 'Već si prijavljen na ovu smenu.' }));
       }
-      const scan = await recordScan(base, { result: 'clock_in', lateMin, message: lateMin > 0 ? `Prijavljen u ${hm(eventAt)}, kašnjenje ${lateMin} min` : `Prijavljen na smenu u ${hm(eventAt)}` });
+      const scan = await recordScan(base, { result: 'clock_in', lateMin, message: inAt < eventAt ? `Prijavljen na smenu. Računa se dolazak u ${hm(inAt)}${lateMin > 0 ? `, kašnjenje ${lateMin} min` : ''}.` : lateMin > 0 ? `Prijavljen u ${hm(eventAt)}, kašnjenje ${lateMin} min` : `Prijavljen na smenu u ${hm(eventAt)}` });
+      await syncDocsTask(upd, facility);
       await resolveAlarms({ shiftId: shift._id, kind: { $in: ['late', 'master'] } }, `Prijava u ${hm(eventAt)}`);
       if (lateMin > 0) {
-        await addDossier({ workerId: worker._id, kind: 'late', level: 'warn', facility, shiftId: shift._id, text: `Kašnjenje na smenu ${lateMin} min (prijava ${hm(eventAt)}, početak ${hm(shift.plannedStart)}).` });
+        await addDossier({ workerId: worker._id, kind: 'late', level: 'warn', facility, shiftId: shift._id, text: `Kašnjenje na smenu ${lateMin} min (prijava ${hm(inAt)}, početak ${hm(shift.plannedStart)}).` });
       }
       // Prethodnoj smeni na objektu upisujemo ko je primio smenu
       await SecurityShift.updateOne(
@@ -201,6 +218,13 @@ async function processScan(worker, body = {}) {
       if (early && !body.confirmEarly) {
         return { result: 'confirm_early', message: `Smena traje do ${hm(shift.plannedEnd)}. Da li sigurno odlaziš ranije?`, minutesLeft: Math.round((shift.plannedEnd - eventAt) / 60000), shiftId: shift._id, tag: { name: tag.name, category: tag.category } };
       }
+      // Slike dokumenata: prvo očitavanje za odjavu samo upozori, drugo odjavljuje i bez slika (admin to vidi).
+      // Očitavanje bez interneta se ne vraća: radnik poruku ne bi ni video.
+      const docsTask = await SecurityTask.findOne({ shiftId: shift._id, status: 'open', 'docs.0': { $exists: true } });
+      if (docsTask && !shift.docsWarnedAt && !body.offline) {
+        await SecurityShift.updateOne({ _id: shift._id }, { $set: { docsWarnedAt: now } });
+        return publicResult(await recordScan(base, { result: 'docs_missing', message: `Nisi slikao: ${docsTask.docs.join(', ')}. Otvori zadatak "Slikaj pre odjave" (deo Zadaci), slikaj i prisloni telefon ponovo. Ako ne možeš da slikaš, prisloni ponovo i odjavićeš se bez slika.` }));
+      }
       const earlyLeaveMin = early ? Math.floor((shift.plannedEnd - eventAt) / 60000) : 0;
       const upd = await SecurityShift.findOneAndUpdate(
         { _id: shift._id, status: 'active' },
@@ -211,6 +235,7 @@ async function processScan(worker, body = {}) {
       if (!upd) return publicResult(await recordScan(base, { result: 'shift_done', message: 'Smena je već zatvorena.' }));
       const scan = await recordScan(base, { result: 'clock_out', message: early ? `Odjavljen u ${hm(eventAt)}, ${earlyLeaveMin} min pre kraja smene` : `Odjavljen sa smene u ${hm(eventAt)}` });
       await resolveAlarms({ shiftId: shift._id, kind: 'no_clock_out' }, `Odjava u ${hm(eventAt)}`);
+      if (docsTask) await addDossier({ workerId: worker._id, kind: 'note', level: 'warn', facility, shiftId: shift._id, text: `Odjava bez slika dokumenata (${docsTask.docs.join(', ')}).` });
       if (early) await addDossier({ workerId: worker._id, kind: 'early_leave', level: 'warn', facility, shiftId: shift._id, text: `Rana odjava u ${hm(eventAt)}, ${earlyLeaveMin} min pre kraja smene (${hm(shift.plannedEnd)}).` });
       await NfcTag.updateOne({ _id: tag._id }, { $set: { lastScanAt: eventAt, lastScanByName: worker.name } });
       setImmediate(() => {
@@ -244,8 +269,9 @@ async function processScan(worker, body = {}) {
   const overTol = lateMs > rules.checkpointTolMin * 60000;
   const lateMin = lateMs <= 0 ? 0 : overTol ? Math.ceil(lateMs / 60000) : Math.floor(lateMs / 60000);
   const scanDoc = new SecurityScan({ ...base, result: 'checkpoint', lateMin });
+  // tagId u uslovu: ako je admin u istoj sekundi izmenio plan, tačka na tom indeksu mora i dalje biti ovaj tag
   const upd = await SecurityShift.updateOne(
-    { _id: shift._id, ...roundIs(idx, { scannedAt: null }) },
+    { _id: shift._id, ...roundIs(idx, { scannedAt: null, tagId: tag._id }) },
     { $set: { [`rounds.${idx}.scannedAt`]: eventAt, [`rounds.${idx}.lateMin`]: lateMin, [`rounds.${idx}.scanId`]: scanDoc._id } }
   );
   if (!upd.modifiedCount) return publicResult(await recordScan(base, { result: 'duplicate' }));

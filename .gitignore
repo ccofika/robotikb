@@ -32,3 +32,5 @@ technicians.json
 userequipment.json
 users.json
 workorders.json
+# Lokalno skladište slika Security modula (pre-prod bez Cloudinary naloga)
+uploads/security/

@@ -1,0 +1,36 @@
+# Slike pre odjave: zadatak "Slikaj pre odjave" ne može da se zatvori bez slika. Uz slike piše da su obavezne i
+# dugme "Zatvori zadatak" ne radi dok ih nema (starije verzije aplikacije dobijaju poruku sa servera).
+# Promenljive: SHOT
+appId: com.robotik.mobile
+---
+- runFlow: start.yaml
+- runFlow: hide-alarm.yaml
+- scrollUntilVisible:
+    element: ".*Slikaj pre odjave.*"
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    text: ".*Slikaj pre odjave.*"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    visible:
+      id: "task-sheet"
+    timeout: 10000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "photo-rule"
+    text: "obavezno, bar 3"
+- assertVisible: "Komentar .nije obavezno."
+- tapOn:
+    id: "task-save"
+    retryTapIfNoChange: false
+- assertVisible:
+    id: "task-sheet"
+- takeScreenshot: ${SHOT}
+- tapOn:
+    text: "Odustani"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    notVisible:
+      id: "task-sheet"
+    timeout: 10000

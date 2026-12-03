@@ -31,6 +31,16 @@ async function findSecurityWorker(name) {
   return matches.length === 1 ? SecurityWorker.findById(matches[0]._id) : null;
 }
 
+// Podaci o nalogu Security radnika za klijenta. Koordinator u aplikaciji na telefonu radi smene kao radnik,
+// a aplikacija propušta samo uloge 'technician' i 'guard', pa mu se tamo uloga predstavlja kao 'guard'.
+// Sajt uvek šalje Origin (pregledač, drugi domen), aplikacija ga ne šalje. Ovo bira samo izgled na klijentu:
+// prava na serveru i dalje određuje uloga iz baze.
+const securityUser = (worker, req) => ({
+  ...worker.toSafe(),
+  role: worker.role === 'coordinator' && !req.get('origin') ? 'guard' : worker.role,
+  kind: 'security'
+});
+
 // POST - Login za tehničara
 router.post('/login', async (req, res) => {
   try {
@@ -74,7 +84,7 @@ router.post('/login', async (req, res) => {
         console.log(`Login successful for ${worker.name} with role: ${worker.role} (security)`);
         return res.json({
           message: 'Uspešno prijavljivanje',
-          user: { ...worker.toSafe(), role: worker.role, kind: 'security' },
+          user: securityUser(worker, req),
           token
         });
       }
@@ -163,7 +173,7 @@ router.post('/refresh-token', async (req, res) => {
         JWT_SECRET,
         { expiresIn: '24h' }
       );
-      userData = { ...worker.toSafe(), role: worker.role, kind: 'security' };
+      userData = securityUser(worker, req);
     }
     // SuperAdmin refresh
     else if (decoded.role === 'superadmin') {

@@ -58,7 +58,8 @@ async function runEngine(now = new Date()) {
         continue;
       }
       const minsLate = Math.floor((now - sh.plannedStart) / 60000);
-      if (minsLate >= rules.lateMin && !sh.alarms.lateAt && await claim(sh._id, 'alarms.lateAt', { status: 'planned' })) {
+      // radnik koji je došao i čeka odjavu kolege (arrivedAt) ne dobija alarm za kašnjenje; MASTER ide adminu sa objašnjenjem
+      if (minsLate >= rules.lateMin && !sh.alarms.lateAt && !sh.arrivedAt && await claim(sh._id, 'alarms.lateAt', { status: 'planned' })) {
         if (await dispatch.fireLate(sh, rules, stillShift(sh._id, { status: 'planned' }))) stats.late++;
       }
       if (minsLate >= rules.masterMin && !sh.alarms.masterAt && await claim(sh._id, 'alarms.masterAt', { status: 'planned' })) {

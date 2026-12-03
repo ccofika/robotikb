@@ -21,7 +21,7 @@ const SecurityScanSchema = new Schema({
   result: {
     type: String,
     enum: ['clock_in', 'clock_out', 'checkpoint', 'extra', 'unknown_tag', 'replaced_tag', 'retired_tag',
-      'no_shift', 'no_clock_in', 'shift_done', 'confirm_early', 'duplicate'],
+      'no_shift', 'no_clock_in', 'shift_done', 'confirm_early', 'duplicate', 'wait_handover', 'docs_missing'],
     required: true
   },
   lateMin: { type: Number, default: 0 },

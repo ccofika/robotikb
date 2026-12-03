@@ -94,6 +94,25 @@ Testovi sami isključe animacije na emulatoru (aplikacija tada radi u režimu sm
 Ceo paket traje oko 26 min (od toga smena kroz vreme oko 14 min). Osnovni Android testovi pomeraju kraj smene u odnosu
 na sadašnji trenutak da bi radili u bilo koje doba dana; smena kroz vreme koristi samo prave smene iz rasporeda.
 
+**Plan obilaska i koordinator** (`test web` i `test android`):
+- `web-plan-i-koordinator.spec.js`: plan obilaska napravljen posle prijave radnika (smena u toku odmah dobija tačke čije
+  vreme tek dolazi, prošle se ne dodaju, alarm radi), kasna prijava bez alarma za tačke kojima je rok istekao pre
+  prijave, prava koordinatora (dodaje radnika i pravi raspored, ostalo samo gleda), koordinator kao radnik u smeni.
+- `android-koordinator.spec.js`: koordinator se prijavljuje u aplikaciju i prijavljuje se na smenu tagom.
+
+**Primopredaja i slike pre odjave** (`test web` i `test android`), na zasebnom objektu koji test sam pravi i briše
+(`e2e\helpers\site.js`), da smene iz rasporeda drugih objekata ne utiču na primopredaju:
+- `web-primopredaja-i-slike.spec.js`: novi radnik se ne prijavljuje dok se kolega iz prethodne smene ne odjavi
+  (dolazak se pamti, bez kašnjenja i bez alarma radniku, MASTER ALARM adminu sa objašnjenjem), dva radnika u smeni,
+  slike pre odjave (admin zada papire na sajtu, smena u toku odmah dobija zadatak, zadatak se ne zatvara bez slika,
+  prva odjava bez slika samo upozori, slike u detalju smene, izveštaju i mejlu), odjava bez slika iz drugog pokušaja.
+- `android-primopredaja-i-slike.spec.js`: isto u aplikaciji (od 1.0.9 poruke imaju svoj naslov, slike su obavezne, a
+  komentar nije; verzije do 1.0.8 za iste slučajeve dobijaju "Očitavanje nije uspelo" i poruku sa servera): poruka o
+  kolegi koji se nije odjavio, prijava posle njegove odjave, upozorenje pri odjavi bez slika, tri slike iz galerije
+  telefona, odjava.
+  Slike se ubacuju u galeriju emulatora (`adb push` + skeniranje). Stare se brišu i iz galerije (`content delete`),
+  ne samo sa diska: zapis bez fajla ostaje u izboru fotografija i aplikacija na njemu javlja "Fotografija nije dodata".
+
 **Smena kroz vreme** (`e2e\tests\android-smena-kroz-vreme.spec.js`): virtuelni sat na serveru i na emulatoru ide kroz
 cele smene korak po korak (smene su uvek dnevna 07-19 i noćna 19-07, 21 dan unapred):
 - dnevna, uredna: prerana prijava, checkpoint pre prijave, prijava, prerano očitavanje, zamenjen i povučen tag,

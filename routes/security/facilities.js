@@ -8,6 +8,8 @@ const SecurityTask = require('../../models/SecurityTask');
 const { isSecurityStaff, isSecurityAdmin, facilityScope, canAccessFacility } = require('../../middleware/securityAuth');
 const { getSettings } = require('../../services/security/settings');
 const { hhmmToMinutes } = require('../../services/security/time');
+const { syncActiveRounds, syncDocsTask } = require('../../services/security/shiftService');
+const { pushToWorker } = require('../../services/security/notify');
 const { ah, httpError, requireId, str, isHHMM, isEmail } = require('./helpers');
 
 const router = express.Router();
@@ -159,7 +161,12 @@ router.put('/:id/round-plan', isSecurityAdmin, ah(async (req, res) => {
   });
   f.roundPlan = { day: clean(req.body.day, 'day'), night: clean(req.body.night, 'night') };
   await f.save();
-  res.json({ ok: true, roundPlan: f.roundPlan });
+  // Smena koja je u toku odmah dobija tačke čije vreme tek dolazi (ranije je plan važio tek od sledeće prijave)
+  const synced = await syncActiveRounds(f, s);
+  for (const c of synced) {
+    await pushToWorker(c.workerId, { title: 'Plan obilaska je izmenjen', body: `${f.name}: pogledaj obilazak u aplikaciji.`, data: { type: 'security_schedule' }, channelId: 'default' });
+  }
+  res.json({ ok: true, roundPlan: f.roundPlan, activeShifts: synced.length });
 }));
 
 // PUT /api/security/facilities/:id/standing-tasks { tasks: [{ _id?, text, requireComment }] }
@@ -170,6 +177,19 @@ router.put('/:id/standing-tasks', ah(async (req, res) => {
   f.standingTasks = tasks;
   await f.save();
   res.json({ ok: true, standingTasks: f.standingTasks });
+}));
+
+// PUT /api/security/facilities/:id/shift-docs { docs: ['Dnevnik rada', ...] }  (šta radnik slika pre odjave)
+router.put('/:id/shift-docs', isSecurityAdmin, ah(async (req, res) => {
+  const f = await loadAccessible(req, req.params.id);
+  const docs = [...new Set((Array.isArray(req.body.docs) ? req.body.docs : []).map((x) => str(x, 40)).filter((x) => x.length >= 2))];
+  if (docs.length > 4) throw httpError(400, 'Najviše 4 dokumenta: aplikacija šalje do 4 slike po zadatku.');
+  f.shiftDocs = docs;
+  await f.save();
+  // smena koja je u toku odmah dobija (ili gubi) zadatak
+  const active = await SecurityShift.find({ facilityId: f._id, status: 'active' });
+  for (const sh of active) await syncDocsTask(sh, f);
+  res.json({ ok: true, shiftDocs: f.shiftDocs, activeShifts: active.length });
 }));
 
 // PUT /api/security/facilities/:id/report-emails { emails: [] }

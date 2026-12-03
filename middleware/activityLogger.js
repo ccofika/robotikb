@@ -36,8 +36,8 @@ const resolveTechnicianLocation = async (location) => {
  */
 const logActivity = (category, action, options = {}) => {
   return async (req, res, next) => {
+    // zaglavlja se ne upisuju u log: u njima je token prijave
     console.log(`🔍 [ActivityLogger] Middleware called for ${req.method} ${req.originalUrl}`);
-    console.log(`🔍 [ActivityLogger] Headers:`, req.headers);
 
     // Pokušaj da dobiješ user informacije iz req.user ili iz JWT tokena
     let user = req.user;

@@ -13,6 +13,8 @@ const SecurityTaskSchema = new Schema({
   doneByName: { type: String, default: '' },
   comment: { type: String, default: '' },
   photos: [{ url: String, publicId: String, local: Boolean }],
+  // Automatski zadatak "slikaj pre odjave": spisak papira; radnik ga zatvara sa bar toliko slika
+  docs: [String],
   createdById: { type: Schema.Types.ObjectId, default: null },
   createdByName: { type: String, default: '' }
 }, { timestamps: true });

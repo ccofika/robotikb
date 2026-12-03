@@ -245,7 +245,6 @@ router.post('/debug-register', auth, async (req, res) => {
   console.log('=== DEBUG REGISTER CALLED ===');
   console.log('User:', req.user);
   console.log('Body:', req.body);
-  console.log('Headers:', req.headers);
 
   res.json({
     success: true,

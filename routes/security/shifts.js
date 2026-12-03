@@ -10,7 +10,7 @@ const SecurityTask = require('../../models/SecurityTask');
 const { isSecurityStaff, facilityScope, canAccessFacility, isAdminRole } = require('../../middleware/securityAuth');
 const { getSettings, rulesFor } = require('../../services/security/settings');
 const { shiftWindow, localToInstant, addDaysYmd, instantToLocal } = require('../../services/security/time');
-const { checkConflicts, describeConflict, buildRounds, shiftLabel } = require('../../services/security/shiftService');
+const { checkConflicts, describeConflict, buildRounds, shiftLabel, syncDocsTask } = require('../../services/security/shiftService');
 const { pushToWorker } = require('../../services/security/notify');
 const { resolveAlarms, addDossier, hm } = require('../../services/security/events');
 const { ah, httpError, requireId, str, isYmd } = require('./helpers');
@@ -59,7 +59,7 @@ async function createShift(req, { facilityId, workerId, date, type, force, note,
   if (!isYmd(date)) throw httpError(400, 'Neispravan datum.');
   if (!['day', 'night'].includes(type)) throw httpError(400, 'Smena može biti dnevna ili noćna.');
   const worker = await SecurityWorker.findById(workerId);
-  if (!worker || worker.role !== 'guard') throw httpError(404, 'Radnik nije pronađen.');
+  if (!worker) throw httpError(404, 'Radnik nije pronađen.'); // smenu radi radnik, a može i koordinator objekta
   if (!worker.isActive) throw httpError(400, `${worker.name} je deaktiviran.`);
   if (!worker.facilityIds.some((f) => String(f) === String(facility._id))) {
     if (assign !== true || !isAdminRole(req.user.role)) {
@@ -158,7 +158,7 @@ router.put('/:id', ah(async (req, res) => {
     if (sh.status !== 'planned') throw httpError(409, 'Smena je već počela. Zamena više nije moguća, zatvori smenu ručno.');
     requireId(b.workerId, 'radnik');
     const [to, from, facility] = await Promise.all([SecurityWorker.findById(b.workerId), SecurityWorker.findById(sh.workerId), SecurityFacility.findById(sh.facilityId)]);
-    if (!to || to.role !== 'guard' || !to.isActive) throw httpError(404, 'Radnik nije pronađen ili nije aktivan.');
+    if (!to || !to.isActive) throw httpError(404, 'Radnik nije pronađen ili nije aktivan.');
     if (!to.facilityIds.some((f) => String(f) === String(sh.facilityId))) {
       if (b.assign === true) await SecurityWorker.updateOne({ _id: to._id }, { $addToSet: { facilityIds: sh.facilityId } });
       else throw httpError(409, `${to.name} nije dodeljen objektu ${facility.name}.`, { code: 'not_assigned', workerName: to.name, facilityName: facility.name });
@@ -231,13 +231,14 @@ router.post('/:id/manual', ah(async (req, res) => {
     if (sh.clockIn) throw httpError(409, 'Radnik je već prijavljen.');
     if (!sh.published) throw httpError(409, 'Smena nije objavljena: radnik je ne vidi i ne može da očitava tagove. Objavi raspored, pa upiši prijavu.');
     const lateMin = Math.max(0, Math.floor((at - sh.plannedStart) / 60000));
-    const rounds = await buildRounds(sh, facility, s);
+    const rounds = await buildRounds(sh, facility, s, new Date(at.getTime() - rulesFor(s, facility).checkpointTolMin * 60000));
     out = await SecurityShift.findOneAndUpdate(
       { _id: sh._id, clockIn: null, status: { $in: ['planned', 'missed'] } },
       { $set: { clockIn: punch, status: 'active', lateMin, rounds } },
       { new: true }
     );
     if (!out) throw httpError(409, 'Radnik se upravo prijavio (tagom ili ga je prijavio neko drugi).');
+    await syncDocsTask(out, facility);
     await resolveAlarms({ shiftId: sh._id, kind: { $in: ['late', 'master'] } }, `Ručna prijava (${req.user.name})`);
     await addDossier({ workerId: sh.workerId, kind: lateMin ? 'late' : 'note', level: lateMin ? 'warn' : 'info', facility, shiftId: sh._id, byName: req.user.name, text: `Ručna prijava u ${hm(at)} (${req.user.name}): ${note}${lateMin ? `. Kašnjenje ${lateMin} min.` : ''}` });
   } else if (b.type === 'out') {

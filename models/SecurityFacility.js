@@ -36,6 +36,8 @@ const SecurityFacilitySchema = new Schema({
     night: [PlanItemSchema]
   },
   standingTasks: [StandingTaskSchema],
+  // Papiri koje radnik slika pre odjave (dnevnik rada, ček-lista, sveska). Najviše 4: aplikacija šalje do 4 slike.
+  shiftDocs: [{ type: String, trim: true }],
 
   // Pravila koja važe samo za ovaj objekat (null = globalna podešavanja)
   rules: {

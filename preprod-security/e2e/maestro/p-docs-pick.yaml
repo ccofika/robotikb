@@ -1,0 +1,45 @@
+# Slike pre odjave, drugi deo: u galeriji telefona (sistemski izbor fotografija, Android 13+) radnik bira tri
+# slike, potvrdi, pa zatvara zadatak. Slike su prethodno ubačene u galeriju emulatora (adb push).
+# Promenljive: SHOT_PICK, SHOT_READY, SHOT_DONE
+appId: com.robotik.mobile
+---
+- extendedWaitUntil:
+    visible: "Photo taken on.*"
+    timeout: 20000
+- tapOn:
+    text: "Photo taken on.*"
+    index: 0
+    retryTapIfNoChange: false
+- tapOn:
+    text: "Photo taken on.*"
+    index: 1
+    retryTapIfNoChange: false
+- tapOn:
+    text: "Photo taken on.*"
+    index: 2
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    visible: "Add \\(3\\)"
+    timeout: 10000
+- takeScreenshot: ${SHOT_PICK}
+- tapOn:
+    text: "Add \\(3\\)"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    visible:
+      id: "task-sheet"
+    timeout: 20000
+- waitForAnimationToEnd
+- takeScreenshot: ${SHOT_READY}
+- tapOn:
+    id: "task-save"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    notVisible:
+      id: "task-sheet"
+    timeout: 30000
+- scrollUntilVisible:
+    element: ".*Slikaj pre odjave.*"
+    timeout: 20000
+    centerElement: true
+- takeScreenshot: ${SHOT_DONE}

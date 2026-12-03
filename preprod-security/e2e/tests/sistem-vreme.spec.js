@@ -212,11 +212,14 @@ test('primopredaja u 07:00: noćni i dnevni radnik na istom objektu u istim minu
   const daySh = await makeShift(ctx.guard, D1, 'day');
   await jump(at(D, '18:55'));
   expect((await api.scanAs(g2, ctx.workplace.uid)).result, 'noćni radnik se prijavljuje').toBe('clock_in');
+  // 06:55: dnevni radnik stiže, ali noćni se još nije odjavio: prijava čeka (pravilo od 3.12.2026), dolazak se pamti
   await jump(at(D1, '06:55'));
-  expect((await api.scanAs(g, ctx.workplace.uid)).result, 'dnevni radnik se prijavljuje pre 07:00').toBe('clock_in');
+  const wait = await api.scanAs(g, ctx.workplace.uid);
+  expect(wait.result, 'dnevni radnik ne može da se prijavi dok se noćni ne odjavi').toBe('error');
+  expect(wait.message).toContain('se još nije odjavio');
+  expect((await db.shift(daySh._id)).status).toBe('planned');
   const n1 = await db.shift(nightSh._id);
   expect(n1.status, 'noćni radnik je i dalje u smeni').toBe('active');
-  expect(n1.receivedBy && n1.receivedBy.name, 'noćna smena beleži ko je primio smenu').toBe(GUARD);
   // noćni radnik očitava poslednju tačku (06:30) u 06:58: ide u NJEGOVU smenu
   const ppNight = n1.rounds.findIndex((r) => T.instantToLocal(r.dueAt).hhmm === '06:30');
   const ppTag = ctx.tags.find((t) => String(t._id) === String(n1.rounds[ppNight].tagId));
@@ -224,17 +227,24 @@ test('primopredaja u 07:00: noćni i dnevni radnik na istom objektu u istim minu
   const nScan = await api.scanAs(g2, ppTag.uid);
   expect(nScan.result).toBe('checkpoint');
   expect(String(nScan.shiftId), 'očitavanje noćnog radnika ide u noćnu smenu').toBe(String(nightSh._id));
-  // dnevni radnik isti tag u 07:01: ide u dnevnu smenu, ne "krade" tačku noćne smene
-  await jump(at(D1, '07:01'));
-  const dScan = await api.scanAs(g, ppTag.uid);
-  expect(String(dScan.shiftId), 'očitavanje dnevnog radnika ide u dnevnu smenu').toBe(String(daySh._id));
   // noćni radnik se odjavljuje u 07:03 (posle početka sledeće smene): uredno, bez "rane odjave"
   await jump(at(D1, '07:03'));
   const out = await api.scanAs(g2, ctx.workplace.uid);
   expect(out.result).toBe('clock_out');
+  expect((await db.shift(nightSh._id)).clockOut.early).toBe(false);
+  // dnevni radnik prisloni ponovo u 07:04: prijavljen, računa se dolazak u 06:55, nema kašnjenja
+  await jump(at(D1, '07:04'));
+  expect((await api.scanAs(g, ctx.workplace.uid)).result, 'dnevni radnik se prijavljuje posle odjave noćnog').toBe('clock_in');
+  const d1 = await db.shift(daySh._id);
+  expect(d1.status, 'dnevna smena teče').toBe('active');
+  expect(d1.lateMin, 'čekanje na kolegu nije kašnjenje').toBe(0);
+  expect(T.instantToLocal(d1.clockIn.at).hhmm, 'prijava se računa od dolaska').toBe('06:55');
   const n2 = await db.shift(nightSh._id);
-  expect(n2.clockOut.early).toBe(false);
-  expect((await db.shift(daySh._id)).status, 'dnevna smena teče dalje').toBe('active');
+  expect(n2.receivedBy && n2.receivedBy.name, 'noćna smena beleži ko je primio smenu').toBe(GUARD);
+  // dnevni radnik isti tag u 07:05: ide u dnevnu smenu, ne "krade" tačku noćne smene
+  await jump(at(D1, '07:05'));
+  const dScan = await api.scanAs(g, ppTag.uid);
+  expect(String(dScan.shiftId), 'očitavanje dnevnog radnika ide u dnevnu smenu').toBe(String(daySh._id));
 });
 
 test('brzi zadatak sa weba u 23:10: "za 1 h" je sutra posle ponoći, ne današnji 00:10 koji je prošao', async ({ browser }) => {

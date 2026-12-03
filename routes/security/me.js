@@ -73,7 +73,7 @@ async function shiftPayload(sh, settings) {
       const d = (sh.standingDone || []).find((x) => String(x.taskId) === String(t._id));
       return { _id: t._id, text: t.text, requireComment: !!t.requireComment, done: !!d, doneAt: d ? d.doneAt : null, comment: d ? d.comment : '' };
     }),
-    occasional: tasks.map((t) => ({ _id: t._id, text: t.text, dueAt: t.dueAt, status: t.status, doneAt: t.doneAt, comment: t.comment, createdByName: t.createdByName })),
+    occasional: tasks.map((t) => ({ _id: t._id, text: t.text, dueAt: t.dueAt, status: t.status, doneAt: t.doneAt, comment: t.comment, createdByName: t.createdByName, docs: t.docs || [] })),
     notes: notes.map((n) => ({ _id: n._id, kind: n.kind, text: n.text, power: n.power, subject: n.subject, at: n.at, photos: n.photos })),
     handover: sh.handover || null,
     tags: tags.map((t) => ({ _id: t._id, name: t.name, category: t.category, location: t.location, uid: t.uid }))
@@ -161,7 +161,9 @@ router.post('/tasks/:id/done', upload.array('photos', 4), ah(async (req, res) =>
   if (task.status === 'done') throw httpError(409, 'Zadatak je već urađen.');
   if (task.status === 'cancelled') throw httpError(409, 'Koordinator je otkazao ovaj zadatak.');
   const comment = str(req.body.comment, 1000);
-  if (comment.length < 3) throw httpError(400, 'Upiši kratak komentar: šta je urađeno.');
+  const need = (task.docs || []).length; // zadatak "slikaj pre odjave": po jedna slika za svaki papir
+  if (!need && comment.length < 3) throw httpError(400, 'Upiši kratak komentar: šta je urađeno.');
+  if ((req.files || []).length < need) throw httpError(400, `Dodaj ${need === 1 ? 'sliku' : `slike (${need})`}: ${task.docs.join(', ')}. Dodirni Kamera i slikaj svaki papir.`);
   const photos = [];
   for (const f of req.files || []) photos.push(await saveFile(f, 'photos'));
   // Atomski: samo otvoren zadatak (koordinator ga je možda upravo otkazao, ili ga je radnik zatvorio na drugom uređaju)

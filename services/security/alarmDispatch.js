@@ -53,16 +53,18 @@ async function fireMaster(shift, rules, check) {
   if (!worker || !facility) return null;
   const [admins, coords] = await Promise.all([adminRecipients(), coordinatorsOf(facility._id)]);
   const recipients = [...coords.map((c) => ({ name: c.name, role: 'coordinator' })), ...admins.map((a) => ({ name: a.name, role: a.role }))];
+  // Radnik je došao, ali mu je prijava zaključana dok se kolega iz prethodne smene ne odjavi
+  const waiting = shift.arrivedAt ? ` Na objektu je od ${hm(shift.arrivedAt)} i čeka da se kolega iz prethodne smene odjavi: pozovi kolegu ili ga odjavi ručno.` : '';
   const alarm = await raiseAlarm({
     kind: 'master', level: 'critical', shift, worker, facility,
     title: 'MASTER ALARM',
-    message: `${worker.name} nije prijavljen ${rules.masterMin} min. Smena na objektu ${facility.name} je počela u ${hm(shift.plannedStart)}.`,
+    message: `${worker.name} nije prijavljen ${rules.masterMin} min. Smena na objektu ${facility.name} je počela u ${hm(shift.plannedStart)}.${waiting}`,
     recipients, channels: ['web', 'push', 'email']
   });
   if (!(await stillNeeded(alarm, check))) return null;
   await webNotify([...admins, ...coords], {
     title: `MASTER ALARM · ${facility.name}`,
-    message: `${worker.name} nije prijavljen ${rules.masterMin} min (smena od ${hm(shift.plannedStart)}).`,
+    message: `${worker.name} nije prijavljen ${rules.masterMin} min (smena od ${hm(shift.plannedStart)}).${waiting}`,
     targetPage: '/security', targetId: alarm._id
   });
   await sendMail({
@@ -70,12 +72,13 @@ async function fireMaster(shift, rules, check) {
     subject: `MASTER ALARM · ${facility.name} · ${worker.name} nije prijavljen`,
     html: alertEmailHtml({
       heading: `MASTER ALARM · ${facility.name}`,
-      lines: [`${worker.name} nije prijavljen na smenu ${rules.masterMin} min.`, `Smena je počela u ${hm(shift.plannedStart)}.`, worker.phone ? `Telefon radnika: ${worker.phone}` : ''].filter(Boolean)
+      lines: [`${worker.name} nije prijavljen na smenu ${rules.masterMin} min.`, `Smena je počela u ${hm(shift.plannedStart)}.`, waiting.trim(), worker.phone ? `Telefon radnika: ${worker.phone}` : ''].filter(Boolean)
     })
   });
   for (const c of coords) {
     await pushToWorker(c, { title: `MASTER ALARM · ${facility.name}`, body: `${worker.name} nije prijavljen ${rules.masterMin} min.`, data: { type: 'security_master', alarmId: String(alarm._id) } });
   }
+  if (waiting) return alarm; // nije krivica radnika: bez poruke "prijavi se odmah" i bez upisa u dosije
   await pushToWorker(worker, {
     title: 'MASTER ALARM je poslat',
     body: `Koordinator i admin su obavešteni. Prijavi se odmah na tag radnog mesta (${facility.name}).`,

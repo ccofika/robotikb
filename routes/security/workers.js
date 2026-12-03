@@ -90,8 +90,17 @@ router.get('/', ah(async (req, res) => {
 }));
 
 // POST /api/security/workers
-router.post('/', isSecurityAdmin, ah(async (req, res) => {
-  const b = req.body || {};
+// Koordinator sme da doda radnika obezbeđenja na svoje objekte (ne koordinatora, bez satnice).
+// Izmena, isključivanje, licence i dokumenti ostaju administratoru.
+router.post('/', ah(async (req, res) => {
+  const b = { ...(req.body || {}) };
+  const scope = await facilityScope(req);
+  if (scope) {
+    b.role = 'guard';
+    delete b.hourlyRate;
+    b.facilityIds = (b.facilityIds || []).filter((x) => scope.includes(String(x)));
+    if (!b.facilityIds.length) throw httpError(400, 'Izaberi bar jedan svoj objekat na kome radnik radi.');
+  }
   const name = str(b.name, 80);
   if (name.length < 3) throw httpError(400, 'Upiši ime i prezime (najmanje 3 slova).');
   if (await nameTaken(name)) throw httpError(409, 'Već postoji nalog sa tim imenom. Imena moraju biti jedinstvena jer se njima prijavljuje.');

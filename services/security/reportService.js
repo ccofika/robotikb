@@ -64,6 +64,8 @@ async function buildReportData(shiftId) {
   const mins = shiftMinutes(shift, holidaySetFor([y, y + 1]));
   const pay = payFor(mins, rate, s.pay);
   const authority = notes.filter((n) => n.kind === 'authority');
+  // papiri koje radnik slika pre odjave (dnevnik rada, liste, sveska)
+  const docsTask = tasks.find((t) => (t.docs || []).length && t.status !== 'cancelled');
   const emails = [...(facility.reportEmails || []), ...(s.reports.ccCoordinator ? coords.map((c) => c.email).filter(Boolean) : [])];
 
   return {
@@ -82,6 +84,7 @@ async function buildReportData(shiftId) {
     rounds, roundsDone: rounds.filter((r) => r.scanned).length, roundsLate: rounds.filter((r) => r.status === 'late').length,
     standing,
     occasional: tasks.map((t) => ({ text: t.text, due: hm(t.dueAt), done: t.status === 'done', doneAt: hm(t.doneAt), comment: t.comment || '', status: t.status })),
+    docs: docsTask ? { names: docsTask.docs.join(', '), done: docsTask.status === 'done', doneAt: hm(docsTask.doneAt), photos: docsTask.photos || [] } : null,
     observations: notes.filter((n) => n.kind === 'observation').map((n) => ({ time: hm(n.at), text: n.text, photos: n.photos || [] })),
     authority: authority.map((n) => ({ time: hm(n.at), power: n.power, subject: n.subject, text: n.text, witnesses: n.witnesses, photos: n.photos || [] })),
     extraordinary: authority.length ? 'Ima (sledi izveštaj)' : 'Nema',
@@ -97,6 +100,9 @@ async function buildReportData(shiftId) {
 
 const fmtHours = (min) => `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')} h`;
 const rsd = (n) => `${Math.round(n).toLocaleString('de-DE')} RSD`;
+
+// lokalni disk (pre-prod) daje putanju bez adrese servera; Cloudinary daje punu adresu
+const absUrl = (u) => (u && u.startsWith('/') ? `${process.env.API_PUBLIC_URL || `http://localhost:${process.env.PORT || 5000}`}${u}` : u);
 
 function renderHtml(d) {
   const row = (label, value) => `<tr><td style="padding:6px 0;color:#71717a;width:38%;vertical-align:top">${esc(label)}</td><td style="padding:6px 0;color:#18181b">${value}</td></tr>`;
@@ -121,6 +127,9 @@ ${row('Vanredni događaji', esc(d.extraordinary))}
 ${section('Tekući događaji i zapažanja', list(d.events.map((e) => `<div style="padding:3px 0;${e.kind === 'guard' ? '' : 'color:#52525b'}"><span style="font-family:Consolas,monospace;color:#71717a;margin-right:8px">${esc(e.time)}</span>${esc(e.text)}</div>`), 'Nema zabeleženih događaja.'))}
 ${section(`Obilazak · ${d.roundsDone} od ${d.rounds.length}`, list(d.rounds.map((r) => `<div style="padding:3px 0"><span style="font-family:Consolas,monospace;color:#71717a;margin-right:8px">${esc(r.due)}</span>${esc(r.tagName)} · ${r.scanned ? `očitan ${esc(r.scanned)}${r.status === 'late' ? ` (${r.lateMin} min kasnije)` : ''}` : r.status === 'missed' ? '<b style="color:#e5484d">nije očitan</b>' : 'nije očitan'}${r.snoozeReason ? ` · razlog: ${esc(r.snoozeReason)}` : ''}</div>`), 'Objekat nema plan obilaska.'))}
 ${section('Zadaci', list([...d.standing.map((t) => `<div style="padding:3px 0">${t.done ? '✓' : '○'} ${esc(t.text)}${t.comment ? ` · ${esc(t.comment)}` : ''}</div>`), ...d.occasional.map((t) => `<div style="padding:3px 0">${t.done ? '✓' : '○'} ${esc(t.due)} ${esc(t.text)}${t.comment ? ` · ${esc(t.comment)}` : ''}</div>`)], 'Nema zadataka.'))}
+${d.docs ? section('Slike dokumenata', d.docs.done
+    ? `${d.docs.photos.map((p) => `<a href="${esc(absUrl(p.url))}"><img src="${esc(absUrl(p.url))}" width="170" alt="Slika dokumenta" style="border:1px solid #e4e4e7;border-radius:8px;margin:0 6px 6px 0"></a>`).join('')}<div style="color:#71717a">${esc(d.docs.names)} · slikano u ${esc(d.docs.doneAt)}. Dodirni sliku za punu veličinu.</div>`
+    : `<b style="color:#e5484d">Nije slikano: ${esc(d.docs.names)}</b>`) : ''}
 ${d.authority.length ? section('Primenjena ovlašćenja', d.authority.map((a) => `<div style="padding:4px 0"><b>${esc(a.time)} · ${esc(a.power)}</b>${a.subject ? ` · lice: ${esc(a.subject)}` : ''}<br>${esc(a.text)}${a.witnesses ? `<br><span style="color:#71717a">Svedoci: ${esc(a.witnesses)}</span>` : ''}</div>`).join('')) : ''}
 ${section('Plaćeno vreme', `${fmtHours(d.pay.paidMin)} · od toga noću ${fmtHours(d.pay.nightMin)}${d.pay.holidayMin ? ` · na praznik ${fmtHours(d.pay.holidayMin)}` : ''}`)}
 <tr><td style="padding:16px 24px 22px;font-size:12px;color:#a1a1aa">Automatski izveštaj posle smene. PDF je u prilogu.</td></tr>
@@ -160,6 +169,7 @@ function renderPdf(d) {
     kv('Preuzeta oprema', d.handover ? `Radio stanica: ${d.handover.radio || '-'} · ${(d.handover.items || []).join(', ') || '-'}` : '-');
     kv('Stanje opreme', d.handover ? (d.handover.condition === 'ok' ? 'Ispravna' : `Neispravna, oštećena${d.handover.note ? `: ${d.handover.note}` : ''}`) : '-');
     kv('Vanredni događaji', d.extraordinary);
+    if (d.docs) kv('Slike dokumenata', d.docs.done ? `${d.docs.names} · ${d.docs.photos.length} slike, u ${d.docs.doneAt} (u aplikaciji i u mejlu)` : `NIJE SLIKANO: ${d.docs.names}`);
     kv('Kontrola', d.review ? `${d.review.remark ? 'Primedba: DA' : 'Primedba: NE'} · ${d.review.byName}${d.review.note ? ` · ${d.review.note}` : ''}` : 'Čeka pregled koordinatora');
     label('Tekući događaji i zapažanja');
     if (!d.events.length) doc.font('sans').fontSize(10).fillColor('#a1a1aa').text('Nema zabeleženih događaja.');

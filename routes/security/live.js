@@ -27,9 +27,11 @@ const SCAN_TEXT = {
   retired_tag: (s) => `${s.workerName} je očitao uklonjen tag (${s.tagName})`,
   no_shift: (s) => `${s.workerName} je očitao ${s.tagName}, a nema smenu`,
   no_clock_in: (s) => `${s.workerName} je očitao ${s.tagName} pre prijave`,
-  shift_done: (s) => `${s.workerName} je očitao ${s.tagName} posle kraja smene`
+  shift_done: (s) => `${s.workerName} je očitao ${s.tagName} posle kraja smene`,
+  wait_handover: (s) => `${s.workerName} čeka prijavu: kolega iz prethodne smene se nije odjavio`,
+  docs_missing: (s) => `${s.workerName} je krenuo da se odjavi bez slika dokumenata`
 };
-const SCAN_LEVEL = { clock_in: 'ok', clock_out: 'ok', checkpoint: 'ok', extra: 'info', unknown_tag: 'warn', replaced_tag: 'warn', retired_tag: 'warn', no_shift: 'warn', no_clock_in: 'warn', shift_done: 'info' };
+const SCAN_LEVEL = { clock_in: 'ok', clock_out: 'ok', checkpoint: 'ok', extra: 'info', unknown_tag: 'warn', replaced_tag: 'warn', retired_tag: 'warn', no_shift: 'warn', no_clock_in: 'warn', shift_done: 'info', wait_handover: 'warn', docs_missing: 'warn' };
 
 router.get('/', ah(async (req, res) => {
   const now = new Date();

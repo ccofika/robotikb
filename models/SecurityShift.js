@@ -46,6 +46,10 @@ const SecurityShiftSchema = new Schema({
   clockOut: { type: PunchSchema, default: null },
   lateMin: { type: Number, default: 0 },
   earlyLeaveMin: { type: Number, default: 0 },
+  // Radnik je došao, ali je prijava čekala odjavu kolege iz prethodne smene: prijava se posle računa od ovog trenutka
+  arrivedAt: { type: Date, default: null },
+  // Prvo očitavanje za odjavu bez slika dokumenata (samo upozorenje; drugo očitavanje odjavljuje)
+  docsWarnedAt: { type: Date, default: null },
 
   rounds: [RoundSchema],
   standingDone: [{

@@ -1,0 +1,22 @@
+# Slike pre odjave, prvi deo: radnik otvara zadatak "Slikaj pre odjave" i otvara galeriju telefona (komentar nije
+# obavezan). Nastavak je p-docs-pick.yaml. Promenljive: SHOT_TASK
+appId: com.robotik.mobile
+---
+- runFlow: start.yaml
+- runFlow: hide-alarm.yaml
+- scrollUntilVisible:
+    element: ".*Slikaj pre odjave.*"
+    timeout: 30000
+    centerElement: true
+- takeScreenshot: ${SHOT_TASK}
+- tapOn:
+    text: ".*Slikaj pre odjave.*"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    visible:
+      id: "task-sheet"
+    timeout: 10000
+- waitForAnimationToEnd
+- tapOn:
+    id: "photo-gallery"
+    retryTapIfNoChange: false
